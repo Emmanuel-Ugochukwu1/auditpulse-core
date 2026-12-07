@@ -79,6 +79,11 @@ describe("fixtures/vulnerable", () => {
     ]);
     expect(idsOf(findings)).toContain("AP-CALL-001");
   });
+
+  it("storage_ttl_missing.rs triggers AP-STORAGE-001", () => {
+    const findings = scanFixture("vulnerable/storage_ttl_missing.rs");
+    expect(idsOf(findings)).toContain("AP-STORAGE-001");
+  });
 });
 
 describe("fixtures/safe", () => {
@@ -100,6 +105,10 @@ describe("fixtures/safe", () => {
 
   it("auth_gated.rs produces no findings", () => {
     expect(idsOf(scanFixture("safe/auth_gated.rs"))).toEqual([]);
+  });
+
+  it("storage_ttl_extended.rs produces no findings", () => {
+    expect(idsOf(scanFixture("safe/storage_ttl_extended.rs"))).toEqual([]);
   });
 });
 
