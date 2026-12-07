@@ -65,8 +65,9 @@ describe("scanTarget: single file", () => {
     const report = scanTarget(path.join(tmp, "vault.rs"), engine(), defaultConfig());
 
     expect(report.findings.length).toBeGreaterThan(0);
+    const expected = fs.realpathSync(path.join(tmp, "vault.rs")).split(path.sep).join("/");
     for (const finding of report.findings) {
-      expect(finding.file).toBe(path.join(tmp, "vault.rs").split(path.sep).join("/"));
+      expect(fs.realpathSync(finding.file).split(path.sep).join("/")).toBe(expected);
     }
   });
 
