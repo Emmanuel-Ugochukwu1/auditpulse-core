@@ -21,8 +21,9 @@ export class MissingExtendTtlPlugin implements Rule, AstAwareRule {
   scanCode(code: string, functions: ScannedFunction[] | null): Vulnerability[] {
     const clean = removeComments(code);
     const storage = /storage\s*\(\s*\)\s*\./;
+    const match = storage.exec(clean);
 
-    if (!storage.test(clean)) {
+    if (!match) {
       return [];
     }
 
@@ -34,23 +35,19 @@ export class MissingExtendTtlPlugin implements Rule, AstAwareRule {
       return [];
     }
 
-    const line = clean.split("\n").findIndex((value) => storage.test(value));
-    if (line >= 0) {
-      return [
-        {
-          id: "AP-STORAGE-001",
-          message:
-            "Ledger entries accessed here are never bumped via extend_ttl; expired persistent/temporary entries read back as None. Add env.storage().extend_ttl(...) to keep required entries alive.",
-          severity: "high",
-          confidence: "medium",
-          location: locateLine(functions, line + 1),
-          remediation:
-            "After reading or writing persistent/temporary storage, call env.storage().persistent().extend_ttl(&key, threshold, extend_to) or extend_ttl_to_threshold to keep entries alive.",
-        },
-      ];
-    }
-
-    return [];
+    const lineNumber = clean.slice(0, match.index).split("\n").length;
+    return [
+      {
+        id: "AP-STORAGE-001",
+        message:
+          "Ledger entries accessed here are never bumped via extend_ttl; expired persistent/temporary entries read back as None. Add env.storage().extend_ttl(...) to keep required entries alive.",
+        severity: "high",
+        confidence: "medium",
+        location: locateLine(functions, lineNumber),
+        remediation:
+          "After reading or writing persistent/temporary storage, call env.storage().persistent().extend_ttl(&key, threshold, extend_to) or extend_ttl_to_threshold to keep entries alive.",
+      },
+    ];
   }
 }
 
