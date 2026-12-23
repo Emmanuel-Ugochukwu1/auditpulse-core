@@ -68,6 +68,15 @@ never any cross-file dataflow. Known consequences:
   check placed too late still produces a finding. It does not reason across
   functions — a `require_auth` inside a helper does not gate the caller and
   such a helper-based boundary is reported as unprotected.
+* Macro boundaries (issue #2): `AP-AUTH-001`, `AP-UPG-001` and `AP-CALL-001`
+  also accept authorization expressed through macros. An outer attribute
+  `#[only_owner]`, `#[only_admin]`, `#[only_role(..)]` or
+  `#[only_any_role(..)]` (optionally path-qualified, possibly multi-line)
+  authorizes the whole function, and an invocation of a local `macro_rules!`
+  whose expansion performs `require_auth` (directly or through another local
+  macro) counts like a `require_auth` at the invocation site, so a late
+  invocation still produces a finding. Macros defined in other files are not
+  followed, and other attribute names are not treated as authorization.
 * `AP-CALL-001` judges validation positionally within a single function:
   only evidence appearing before the sensitive call can gate it, and only
   explicit checks (`assert!`/`require!` or a comparison on the id) count as

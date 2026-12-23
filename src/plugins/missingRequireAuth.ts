@@ -1,6 +1,7 @@
 import type { Rule, ScannedFunction, Vulnerability } from "../types";
 import type { FunctionRule } from "../engine.js";
 import { extractRustFunctions, functionLocation, sanitizeKeepLines } from "../utils/rust.js";
+import { annotateMacroBoundaries, macroAuthOffset } from "../utils/macroBoundaries.js";
 
 /**
  * Authorization-sensitive operations (token transfers, balance updates,
@@ -19,9 +20,10 @@ export class MissingRequireAuthPlugin implements Rule, FunctionRule {
     "Detects authorization-sensitive operations (token transfers, balance updates, ledger entry writes) in functions that never call env.require_auth()";
 
   scan(code: string): Vulnerability[] {
-    return extractRustFunctions(sanitizeKeepLines(code)).flatMap((fn) =>
-      this.scanFunction(fn),
-    );
+    return annotateMacroBoundaries(
+      code,
+      extractRustFunctions(sanitizeKeepLines(code)),
+    ).flatMap((fn) => this.scanFunction(fn));
   }
 
   /**
@@ -49,7 +51,15 @@ export class MissingRequireAuthPlugin implements Rule, FunctionRule {
     }
 
     const auth = AUTH_CHECK.exec(body);
-    if (auth && auth.index < sensitive.index) {
+    // Authorization introduced by a macro (an `#[only_owner]`-style
+    // attribute, or a local macro_rules! wrapper around require_auth) counts
+    // like a literal require_auth at the position where it takes effect.
+    const macroAuth = macroAuthOffset(fn, body);
+    const authIndex = Math.min(
+      auth ? auth.index : Number.POSITIVE_INFINITY,
+      macroAuth ?? Number.POSITIVE_INFINITY,
+    );
+    if (authIndex < sensitive.index) {
       return [];
     }
 

@@ -1,6 +1,7 @@
 import type { Rule, ScannedFunction, Vulnerability } from "../types";
 import type { FunctionRule } from "../engine.js";
 import { extractRustFunctions, functionLocation, sanitizeKeepLines } from "../utils/rust.js";
+import { annotateMacroBoundaries, macroAuthOffset } from "../utils/macroBoundaries.js";
 
 /**
  * AP-CALL-001 — flags cross-contract / external invocations that perform a
@@ -86,9 +87,10 @@ export class UnvalidatedExternalCallPlugin implements Rule, FunctionRule {
     "Detects token-movement or admin-change operations against external token/contract clients where no require_auth or explicitly checked address validation appears before the call";
 
   scan(code: string): Vulnerability[] {
-    return extractRustFunctions(sanitizeKeepLines(code)).flatMap((fn) =>
-      this.scanFunction(fn),
-    );
+    return annotateMacroBoundaries(
+      code,
+      extractRustFunctions(sanitizeKeepLines(code)),
+    ).flatMap((fn) => this.scanFunction(fn));
   }
 
   /** The engine passes functions extracted from raw source; sanitize first. */
@@ -96,7 +98,11 @@ export class UnvalidatedExternalCallPlugin implements Rule, FunctionRule {
     const body = sanitizeKeepLines(fn.bodyInner);
     const callSites = findCallSites(body);
 
-    if (callSites.length === 0 || AUTH_CHECK.test(body)) {
+    if (
+      callSites.length === 0 ||
+      AUTH_CHECK.test(body) ||
+      macroAuthOffset(fn, body) !== null
+    ) {
       return [];
     }
 
