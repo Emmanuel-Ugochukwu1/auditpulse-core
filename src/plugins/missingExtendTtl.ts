@@ -1,56 +1,61 @@
 import type { Rule, ScannedFunction, Vulnerability } from "../types";
 import type { AstAwareRule } from "../engine.js";
-import { locateLine, removeComments } from "../utils/rust.js";
+import { locateLine, sanitizeKeepLines } from "../utils/rust.js";
+import { extractRustFunctionsAst } from "../parser/rust.js";
 
 export class MissingExtendTtlPlugin implements Rule, AstAwareRule {
   id = "AP-STORAGE-001";
   name = "Missing Extend TTL";
   description =
-    "Detects ledger storage access (persistent/temporary instance storage) that is never accompanied by an extend_ttl call, which risks silent data expiry";
+    "Detects ledger storage access (persistent, temporary, or instance storage) without an extend_ttl call, which risks silent data expiry";
 
   scan(code: string): Vulnerability[] {
-    return this.scanCode(code, null);
+    return this.scanCode(code, extractRustFunctionsAst(code));
   }
 
   /**
-   * The rule is file-level: one finding when storage is accessed without
-   * any extend_ttl in the file. The reported line is the first storage
-   * access; with the shared AST extraction available, the enclosing
-   * function and its fn-keyword column are attached.
+   * Report the first unextended access for each storage tier. Inspect each
+   * function independently so a bump elsewhere in the contract cannot hide
+   * an unextended access.
    */
   scanCode(code: string, functions: ScannedFunction[] | null): Vulnerability[] {
-    const clean = removeComments(code);
-    const storage = /storage\s*\(\s*\)\s*\./;
+    const clean = sanitizeKeepLines(code);
+    const storage = /storage\s*\(\s*\)\s*\.\s*(persistent|temporary|instance)\s*\(/g;
+    const extended = /\.extend_ttl\s*\(|extend_ttl_to_threshold\s*\(|get_extended\s*\(/;
+    const candidates: { tier: string; line: number }[] = [];
+    const lines = clean.split("\n");
+    const regions = functions && functions.length > 0
+      ? functions.map((fn) => ({
+          body: lines.slice(fn.line - 1, fn.endLine).join("\n"),
+          start: fn.line,
+        }))
+      : [{ body: clean, start: 1 }];
 
-    if (!storage.test(clean)) {
-      return [];
+    for (const region of regions) {
+      if (extended.test(region.body)) continue;
+      for (const match of region.body.matchAll(storage)) {
+        // Instance entries are often extended through a shared helper.
+        // Keep the existing contract-level check for that tier.
+        if (match[1] === "instance" && extended.test(clean)) continue;
+        const line = region.start + region.body.slice(0, match.index).split("\n").length - 1;
+        candidates.push({ tier: match[1]!, line });
+      }
     }
 
-    const extended =
-      /\.extend_ttl\s*\(/.test(clean) ||
-      /extend_ttl_to_threshold\s*\(/.test(clean) ||
-      /get_extended\s*\(/.test(clean);
-    if (extended) {
-      return [];
+    const firstByTier = new Map<string, number>();
+    for (const candidate of candidates) {
+      if (!firstByTier.has(candidate.tier)) firstByTier.set(candidate.tier, candidate.line);
     }
-
-    const line = clean.split("\n").findIndex((value) => storage.test(value));
-    if (line >= 0) {
-      return [
-        {
-          id: "AP-STORAGE-001",
-          message:
-            "Ledger entries accessed here are never bumped via extend_ttl; expired persistent/temporary entries read back as None. Add env.storage().extend_ttl(...) to keep required entries alive.",
-          severity: "high",
-          confidence: "medium",
-          location: locateLine(functions, line + 1),
-          remediation:
-            "After reading or writing persistent/temporary storage, call env.storage().persistent().extend_ttl(&key, threshold, extend_to) or extend_ttl_to_threshold to keep entries alive.",
-        },
-      ];
-    }
-
-    return [];
+    return [...firstByTier.values()].sort((a, b) => a - b).map((line) => ({
+      id: "AP-STORAGE-001",
+      message:
+        "Ledger entries accessed here are never bumped via extend_ttl; expired persistent/temporary entries read back as None. Add env.storage().extend_ttl(...) to keep required entries alive.",
+      severity: "high",
+      confidence: "medium",
+      location: locateLine(functions, line),
+      remediation:
+        "After reading or writing persistent/temporary storage, call env.storage().persistent().extend_ttl(&key, threshold, extend_to) or extend_ttl_to_threshold to keep entries alive.",
+    }));
   }
 }
 
