@@ -170,3 +170,152 @@ ${MACROS}`;
     expect(hasAuthAttribute("#[derive(Clone)]")).toBe(false);
   });
 });
+
+describe("macro authorization boundaries: review follow-ups (PR #101)", () => {
+  const GATE = `
+macro_rules! gate { () => { owner.require_auth(); }; }
+`;
+
+  it("matches only the outer attribute path, not cfg_attr or doc payloads", () => {
+    const code = `
+impl V {
+    #[cfg_attr(any(), only_owner)]
+    pub fn a(env: Env) { env.storage().instance().set(&K, &1u32); }
+    #[doc = "only_owner"]
+    pub fn b(env: Env) { env.storage().instance().set(&K, &1u32); }
+    #[cfg_attr(feature = "x", only_owner)]
+    pub fn c(env: Env) { env.storage().instance().set(&K, &1u32); }
+    #[access::only_owner]
+    pub fn d(env: Env) { env.storage().instance().set(&K, &1u32); }
+}
+`;
+    expect(flagged(code, "AP-AUTH-001").sort()).toEqual(["a", "b", "c"]);
+    expect(hasAuthAttribute('#[doc = "only_owner"]')).toBe(false);
+    expect(hasAuthAttribute("#[cfg_attr(any(), only_owner)]")).toBe(false);
+  });
+
+  it("credits a multi-arm macro only for the arm that is selected", () => {
+    const macros = `
+macro_rules! gate {
+    (skip) => {};
+    (check) => { owner.require_auth(); };
+}
+`;
+    const skip = `
+impl V {
+    pub fn a(env: Env, owner: Address) { gate!(skip); env.storage().persistent().set(&K, &1u32); }
+}
+${macros}`;
+    const check = skip.replace("gate!(skip)", "gate!(check)");
+    expect(flagged(skip, "AP-AUTH-001")).toEqual(["a"]);
+    expect(flagged(check, "AP-AUTH-001")).toEqual([]);
+  });
+
+  it("credits a multi-arm macro with metavariable arms only when every arm authorizes", () => {
+    const code = `
+macro_rules! gate {
+    ($e:expr) => { $e.storage().instance().get::<_, Address>(&O).unwrap().require_auth(); };
+    () => {};
+}
+impl V {
+    pub fn a(env: Env) { gate!(env); env.storage().persistent().set(&K, &1u32); }
+}
+`;
+    expect(flagged(code, "AP-AUTH-001")).toEqual(["a"]);
+  });
+
+  it("ignores require_auth and macro invocations written inside string literals of expansions", () => {
+    const literal = `
+macro_rules! note { () => { let _ = "require_auth()"; }; }
+impl V {
+    pub fn a(env: Env) { note!(); env.storage().persistent().set(&K, &1u32); }
+}
+`;
+    const transitive = `
+macro_rules! gate { () => { owner.require_auth(); }; }
+macro_rules! note { () => { let _ = "gate!()"; }; }
+impl V {
+    pub fn a(env: Env, owner: Address) { note!(); env.storage().persistent().set(&K, &1u32); }
+}
+`;
+    expect(flagged(literal, "AP-AUTH-001")).toEqual(["a"]);
+    expect(flagged(transitive, "AP-AUTH-001")).toEqual(["a"]);
+    expect([...analyzeMacroBoundaries(literal).authMacros]).toEqual([]);
+  });
+
+  it("resolves a macro name to the definition visible at the invocation", () => {
+    const hiddenInModule = `
+mod helpers {
+    macro_rules! gate { () => { owner.require_auth(); }; }
+}
+macro_rules! gate { () => {}; }
+impl V {
+    pub fn a(env: Env, owner: Address) { gate!(); env.storage().persistent().set(&K, &1u32); }
+}
+`;
+    const visibleAuth = `
+macro_rules! gate { () => { owner.require_auth(); }; }
+mod helpers {
+    macro_rules! gate { () => {}; }
+}
+impl V {
+    pub fn a(env: Env, owner: Address) { gate!(); env.storage().persistent().set(&K, &1u32); }
+}
+`;
+    const shadowedByNoop = `
+macro_rules! gate { () => { owner.require_auth(); }; }
+impl V {
+    pub fn a(env: Env, owner: Address) {
+        macro_rules! gate { () => {}; }
+        gate!();
+        env.storage().persistent().set(&K, &1u32);
+    }
+}
+`;
+    expect(flagged(hiddenInModule, "AP-AUTH-001")).toEqual(["a"]);
+    expect(flagged(visibleAuth, "AP-AUTH-001")).toEqual([]);
+    expect(flagged(shadowedByNoop, "AP-AUTH-001")).toEqual(["a"]);
+  });
+
+  it("does not count invocations written inside a nested macro definition", () => {
+    const code = `${GATE}
+impl V {
+    pub fn upgrade(env: Env, owner: Address) {
+        macro_rules! later { () => { gate!(); }; }
+        env.storage().instance().set(&K, &2u32);
+    }
+    pub fn migrate(env: Env, owner: Address) {
+        macro_rules! later { () => { gate!(); }; }
+        later!();
+    }
+}
+`;
+    expect(flagged(code, "AP-UPG-001")).toEqual(["upgrade"]);
+  });
+
+  it("ignores macro invocations inside strings in upgrade functions", () => {
+    const code = `${GATE}
+impl V {
+    pub fn upgrade(env: Env, owner: Address) {
+        let _ = "gate!()";
+        env.storage().instance().set(&K, &2u32);
+    }
+    pub fn set_admin(env: Env, owner: Address) { gate!(); }
+}
+`;
+    expect(flagged(code, "AP-UPG-001")).toEqual(["upgrade"]);
+    expect(
+      UnprotectedUpgradePlugin.scan(code).map((f) => f.location.function),
+    ).toEqual(["upgrade"]);
+  });
+
+  it("anchors attribute lookup to each function when several share a line", () => {
+    const code = `
+impl V {
+    #[only_owner] pub fn a(env: Env) { env.storage().instance().set(&K, &1u32); } pub fn b(env: Env) { env.storage().instance().set(&K, &1u32); }
+    pub fn c(env: Env) { env.storage().instance().set(&K, &1u32); } #[only_owner] pub fn d(env: Env) { env.storage().instance().set(&K, &1u32); }
+}
+`;
+    expect(flagged(code, "AP-AUTH-001").sort()).toEqual(["b", "c"]);
+  });
+});

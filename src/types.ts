@@ -50,6 +50,12 @@ export interface ScannedFunction {
    * performs `require_auth`. Set by macro-boundary annotation (issue #2).
    */
   authMacros?: string[];
+  /**
+   * Resolver for macro authorization at this function's invocations,
+   * accounting for macro arms and definition scope. Set by macro-boundary
+   * annotation (issue #2).
+   */
+  macroAuth?: import("./utils/macroBoundaries.js").MacroAuthInfo;
 }
 
 /** Stable, machine-readable rule identifier, e.g. "AP-AUTH-001". */
