@@ -104,3 +104,137 @@ describe("AP-STORAGE-001 TTL edge cases (issue #3)", () => {
     expect(MissingExtendTtlPlugin.scan(code)).toHaveLength(1);
   });
 });
+
+describe("AP-STORAGE-001 review follow-ups (PR #102)", () => {
+  it("recognizes storage accesses written with turbofish", () => {
+    const direct = `
+pub fn f(env: Env) {
+    let v = env.storage().persistent().get::<_, u32>(&K);
+}
+`;
+    const handle = `
+pub fn f(env: Env) {
+    let s = env.storage().temporary();
+    let v = s.get::<Vec<u32>>(&K);
+}
+`;
+    const extended = direct.replace(
+      "}\n",
+      "    env.storage().persistent().extend_ttl(&K, 1, 2);\n}\n",
+    );
+    expect(storage(direct).map((f) => f.location.line)).toEqual([3]);
+    expect(storage(handle)).toHaveLength(1);
+    expect(storage(handle)[0]?.message).toContain("Temporary storage");
+    expect(storage(extended)).toHaveLength(0);
+  });
+
+  it("analyzes storage accesses inside invoked access-only macros", () => {
+    const code = `
+macro_rules! write {
+    ($env:expr) => { $env.storage().persistent().set(&K, &1u32); };
+}
+pub fn f(env: Env) {
+    write!(env);
+}
+`;
+    const findings = storage(code);
+    expect(findings).toHaveLength(1);
+    expect(findings[0]?.location.line).toBe(3);
+    // The same macro, never invoked, accesses nothing.
+    expect(storage(code.replace("    write!(env);\n", ""))).toHaveLength(0);
+  });
+
+  it("follows invoked macros transitively", () => {
+    const code = `
+macro_rules! inner { ($env:expr) => { $env.storage().temporary().set(&T, &1); }; }
+macro_rules! outer { ($env:expr) => { inner!($env); }; }
+pub fn f(env: Env) {
+    outer!(env);
+    env.storage().persistent().extend_ttl(&P, 1, 2);
+}
+`;
+    const findings = storage(code);
+    expect(findings).toHaveLength(1);
+    expect(findings[0]?.message).toContain("Temporary storage");
+  });
+
+  it("ignores TTL wrappers that are defined but never invoked", () => {
+    const code = `
+macro_rules! bump_p { ($env:expr) => { $env.storage().persistent().extend_ttl(&P, 1, 2); }; }
+macro_rules! bump_t { ($env:expr) => { $env.storage().temporary().extend_ttl(&T, 1, 2); }; }
+pub fn f(env: Env) {
+    env.storage().temporary().set(&T, &1);
+    env.storage().persistent().set(&P, &1);
+    bump_p!(env);
+}
+`;
+    const findings = storage(code);
+    expect(findings).toHaveLength(1);
+    expect(findings[0]?.message).toContain("Temporary storage");
+  });
+
+  it("scopes storage-handle bindings to their declaring block", () => {
+    const separateFns = `
+impl V {
+    pub fn a(env: Env) {
+        let entry = env.storage().persistent();
+        entry.set(&P, &1);
+        entry.extend_ttl(&P, 1, 2);
+    }
+    pub fn b(env: Env) {
+        let entry = env.storage().temporary();
+        entry.set(&T, &1);
+        entry.extend_ttl(&T, 1, 2);
+    }
+}
+`;
+    const shadowing = `
+pub fn f(env: Env) {
+    let entry = env.storage().persistent();
+    entry.set(&P, &1);
+    {
+        let entry = env.storage().temporary();
+        entry.set(&T, &1);
+        entry.extend_ttl(&T, 1, 2);
+    }
+    entry.extend_ttl(&P, 1, 2);
+}
+`;
+    expect(storage(separateFns)).toHaveLength(0);
+    expect(storage(shadowing)).toHaveLength(0);
+    const missingTemp = separateFns.replace("        entry.extend_ttl(&T, 1, 2);\n", "");
+    const findings = storage(missingTemp);
+    expect(findings).toHaveLength(1);
+    expect(findings[0]?.message).toContain("Temporary storage");
+    expect(findings[0]?.location.function).toBe("b");
+  });
+
+  it("does not let braces inside string literals extend a macro definition", () => {
+    const code = `
+macro_rules! marker { () => { let marker = "{"; }; }
+pub fn f(env: Env) {
+    env.storage().persistent().set(&K, &1);
+}
+`;
+    expect(storage(code).map((f) => f.location.line)).toEqual([4]);
+  });
+
+  it("reports accesses inside invoked macros at their source line", () => {
+    const code = `
+macro_rules! wrap {
+    ($env:expr) => {
+        $env.storage().temporary().set(&T, &1);
+        $env.storage().persistent().extend_ttl(&P, 1, 2);
+    };
+}
+pub fn f(env: Env) {
+    wrap!(env);
+}
+`;
+    const findings = storage(code);
+    expect(findings).toHaveLength(1);
+    expect(findings[0]?.message).toContain("Temporary storage");
+    expect(findings[0]?.location.line).toBe(4);
+    expect(findings[0]!.location.line).toBeLessThanOrEqual(code.split("\n").length);
+  });
+});

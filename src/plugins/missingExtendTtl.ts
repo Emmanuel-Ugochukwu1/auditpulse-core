@@ -1,16 +1,15 @@
 import type { Rule, ScannedFunction, Vulnerability } from "../types";
 import type { AstAwareRule } from "../engine.js";
 import { locateLine, sanitizeKeepLines } from "../utils/rust.js";
-import {
-  analyzeMacroBoundaries,
-  macroInvocationOffsets,
-} from "../utils/macroBoundaries.js";
+import { analyzeMacroBoundaries } from "../utils/macroBoundaries.js";
 
 type StorageKind = "persistent" | "temporary" | "instance";
 const KINDS: StorageKind[] = ["persistent", "temporary", "instance"];
 
 const ACCESS_METHOD = "(?:get|set|has|remove|update|try_get|try_update)";
 const EXTEND_METHOD = "(?:extend_ttl|extend_ttl_to_threshold|get_extended)";
+/** Optional turbofish, e.g. `get::<_, u32>(` or `get::<Vec<u32>>(` (flattened). */
+const TURBOFISH = "(?:\\s*::\\s*<(?:[^<>]|<[^<>]*>)*>)?";
 
 interface Occurrence {
   kind: StorageKind | null;
@@ -32,11 +31,15 @@ export class MissingExtendTtlPlugin implements Rule, AstAwareRule {
    * Per storage kind (issue #3): a kind (persistent, temporary, instance)
    * that is accessed but never has its TTL extended produces one finding at
    * the first access of that kind. Extending one kind does not cover
-   * another. Extensions performed through a local `macro_rules!` wrapper
-   * count when that wrapper is invoked; an `extend_ttl` that only appears
-   * inside an uninvoked macro definition does not. When an access or an
-   * extension cannot be attributed to a kind, the rule falls back to the
-   * original file-level check so unusual code is not reported spuriously.
+   * another. Local `macro_rules!` wrappers are analyzed through their
+   * definitions, but only when they are reachable from an actual
+   * invocation; definitions that are never invoked contribute nothing. A
+   * finding inside a macro definition is reported at the definition's own
+   * line, so locations always point into the input. Storage-handle bindings
+   * (`let s = env.storage().persistent();`) are scoped to their declaring
+   * block. When an access or an extension cannot be attributed to a kind,
+   * the rule falls back to the original file-level check so unusual code is
+   * not reported spuriously.
    */
   scanCode(code: string, functions: ScannedFunction[] | null): Vulnerability[] {
     const clean = sanitizeKeepLines(code);
@@ -44,36 +47,46 @@ export class MissingExtendTtlPlugin implements Rule, AstAwareRule {
     const lines = clean.split("\n");
 
     // Lines inside macro_rules! definitions are excluded from direct
-    // analysis; invoked TTL wrappers contribute their expansion instead.
-    const inDef = new Array<boolean>(lines.length).fill(false);
-    const defNames: { name: string; text: string }[] = [];
-    for (const [start, end] of macros.definitionRanges) {
+    // analysis; definitions reachable from invocations are restored below.
+    const defs = macros.definitionRanges.map(([start, end]) => {
       const startLine = clean.slice(0, start).split("\n").length - 1;
       const endLine = clean.slice(0, end).split("\n").length - 1;
-      for (let i = startLine; i <= endLine && i < lines.length; i++) inDef[i] = true;
       const text = clean.slice(start, end);
-      defNames.push({
+      return {
         name: /macro_rules!\s+([A-Za-z_]\w*)/.exec(text)?.[1] ?? "",
+        start,
+        end,
+        startLine,
+        endLine,
         text,
-      });
+      };
+    });
+    const inDef = new Array<boolean>(lines.length).fill(false);
+    for (const d of defs) {
+      for (let i = d.startLine; i <= d.endLine && i < lines.length; i++) inDef[i] = true;
     }
-    const outside = lines.map((l, i) => (inDef[i] ? "" : l));
-    const outsideText = outside.join("\n");
+    const analyzed = lines.map((l, i) => (inDef[i] ? "" : l));
 
-    const invokedTtl = [...macros.ttlMacros].filter(
-      (name) => macroInvocationOffsets(outsideText, new Set([name])).length > 0,
-    );
-    // Include definitions of invoked TTL wrappers and of wrappers that
-    // reach them transitively (their expansions run when invoked).
-    const extra: string[] = [];
-    if (invokedTtl.length > 0) {
-      for (const d of defNames) {
-        if (macros.ttlMacros.has(d.name)) extra.push(d.text);
+    // Macros invoked from real code, closed transitively over invocations
+    // inside the expansions of reachable definitions.
+    const reachable = new Set<string>();
+    const queue = invocations(analyzed.join("\n"));
+    while (queue.length > 0) {
+      const name = queue.pop()!;
+      if (reachable.has(name)) continue;
+      const matching = defs.filter((d) => d.name === name);
+      if (matching.length === 0) continue;
+      reachable.add(name);
+      for (const d of matching) queue.push(...invocations(d.text));
+    }
+    for (const d of defs) {
+      if (!reachable.has(d.name)) continue;
+      for (let i = d.startLine; i <= d.endLine && i < lines.length; i++) {
+        analyzed[i] = lines[i] ?? "";
       }
     }
 
-    const analysisLines = outside.concat(extra.join("\n").split("\n"));
-    const flat = flatten(analysisLines);
+    const flat = flatten(analyzed);
     if (!/storage\s*\(\s*\)\s*\./.test(flat.text)) {
       return [];
     }
@@ -84,7 +97,7 @@ export class MissingExtendTtlPlugin implements Rule, AstAwareRule {
 
     const chain = (method: string) =>
       new RegExp(
-        `storage\\s*\\(\\s*\\)\\s*\\.\\s*(?:(persistent|temporary|instance)\\s*\\(\\s*\\)\\s*\\.\\s*)?(${method})\\s*\\(`,
+        `storage\\s*\\(\\s*\\)\\s*\\.\\s*(?:(persistent|temporary|instance)\\s*\\(\\s*\\)\\s*\\.\\s*)?(${method})${TURBOFISH}\\s*\\(`,
         "g",
       );
 
@@ -100,21 +113,25 @@ export class MissingExtendTtlPlugin implements Rule, AstAwareRule {
         line: flat.lineOf(m.index ?? 0),
       });
     }
-    for (const [name, kind] of bindings) {
-      const acc = new RegExp(`\\b${name}\\s*\\.\\s*${ACCESS_METHOD}\\s*\\(`, "g");
+    for (const b of bindings) {
+      const inScope = (offset: number): boolean =>
+        offset >= b.from && offset < b.to;
+      const acc = new RegExp(`\\b${b.name}\\s*\\.\\s*${ACCESS_METHOD}${TURBOFISH}\\s*\\(`, "g");
       for (const m of flat.text.matchAll(acc)) {
-        accesses.push({ kind, line: flat.lineOf(m.index ?? 0) });
+        if (!inScope(m.index ?? 0) || shadowed(bindings, b, m.index ?? 0)) continue;
+        accesses.push({ kind: b.kind, line: flat.lineOf(m.index ?? 0) });
       }
-      const ext = new RegExp(`\\b${name}\\s*\\.\\s*${EXTEND_METHOD}\\s*\\(`, "g");
+      const ext = new RegExp(`\\b${b.name}\\s*\\.\\s*${EXTEND_METHOD}${TURBOFISH}\\s*\\(`, "g");
       for (const m of flat.text.matchAll(ext)) {
-        extensions.push({ kind, line: flat.lineOf(m.index ?? 0) });
+        if (!inScope(m.index ?? 0) || shadowed(bindings, b, m.index ?? 0)) continue;
+        extensions.push({ kind: b.kind, line: flat.lineOf(m.index ?? 0) });
       }
     }
 
     // extend_ttl calls whose receiver we could not attribute at all.
     const allExtends = [
       ...flat.text.matchAll(
-        new RegExp(`\\.?\\s*\\b${EXTEND_METHOD}\\s*\\(`, "g"),
+        new RegExp(`\\.?\\s*\\b${EXTEND_METHOD}${TURBOFISH}\\s*\\(`, "g"),
       ),
     ].length;
     const unattributedExtend = allExtends > extensions.length;
@@ -147,6 +164,15 @@ export class MissingExtendTtlPlugin implements Rule, AstAwareRule {
   }
 }
 
+/** Names of macros invoked in `text` (excluding `macro_rules!` itself). */
+function invocations(text: string): string[] {
+  const names: string[] = [];
+  for (const m of text.matchAll(/\b([A-Za-z_]\w*)\s*!\s*[({[]/g)) {
+    if (m[1] !== "macro_rules") names.push(m[1] ?? "");
+  }
+  return names;
+}
+
 /** Collapses whitespace runs to single spaces while mapping offsets to lines. */
 function flatten(lines: string[]): {
   text: string;
@@ -177,15 +203,83 @@ function flatten(lines: string[]): {
   };
 }
 
-/** Locals bound to a storage handle: `let s = env.storage().persistent();` */
-function storageBindings(flat: string): Map<string, StorageKind | null> {
-  const map = new Map<string, StorageKind | null>();
+interface Binding {
+  name: string;
+  kind: StorageKind | null;
+  /** Offset of the binding itself. */
+  at: number;
+  /** Scope: from the binding to the end of its declaring block. */
+  from: number;
+  to: number;
+  /** Start of the declaring block, to compare nesting depth. */
+  blockStart: number;
+}
+
+/**
+ * Locals bound to a storage handle: `let s = env.storage().persistent();`,
+ * each limited to the block that declares it.
+ */
+function storageBindings(flat: string): Binding[] {
+  const out: Binding[] = [];
   const re =
     /\blet\s+(?:mut\s+)?([A-Za-z_]\w*)\s*=\s*[^;=]*?storage\s*\(\s*\)\s*(?:\.\s*(persistent|temporary|instance)\s*\(\s*\))?\s*;/g;
   for (const m of flat.matchAll(re)) {
-    map.set(m[1] ?? "", (m[2] as StorageKind | undefined) ?? null);
+    const at = m.index ?? 0;
+    // Innermost enclosing block.
+    let depth = 0;
+    let blockStart = -1;
+    for (let i = at; i >= 0; i--) {
+      const ch = flat[i];
+      if (ch === "}") depth++;
+      else if (ch === "{") {
+        if (depth === 0) {
+          blockStart = i;
+          break;
+        }
+        depth--;
+      }
+    }
+    let to = flat.length;
+    if (blockStart >= 0) {
+      let d = 0;
+      for (let i = blockStart; i < flat.length; i++) {
+        const ch = flat[i];
+        if (ch === "{") d++;
+        else if (ch === "}") {
+          d--;
+          if (d === 0) {
+            to = i;
+            break;
+          }
+        }
+      }
+    }
+    out.push({
+      name: m[1] ?? "",
+      kind: (m[2] as StorageKind | undefined) ?? null,
+      at,
+      from: at,
+      to,
+      blockStart,
+    });
   }
-  return map;
+  return out;
+}
+
+/**
+ * True when another binding of the same name declared after `b` but before
+ * `offset` is in scope at `offset` (it shadows `b`).
+ */
+function shadowed(bindings: Binding[], b: Binding, offset: number): boolean {
+  return bindings.some(
+    (o) =>
+      o !== b &&
+      o.name === b.name &&
+      o.at > b.at &&
+      o.at <= offset &&
+      offset >= o.from &&
+      offset < o.to,
+  );
 }
 
 function finding(

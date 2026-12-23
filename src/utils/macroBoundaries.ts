@@ -1,5 +1,5 @@
 import type { ScannedFunction } from "../types";
-import { removeCommentsKeepLines } from "./rust.js";
+import { blankStringContents, removeCommentsKeepLines } from "./rust.js";
 
 /**
  * Macro-boundary recognition for issue #2.
@@ -123,7 +123,10 @@ function closeTransitively(
 
 export function analyzeMacroBoundaries(code: string): MacroBoundaries {
   const clean = removeCommentsKeepLines(code);
-  const defs = collectMacroDefs(clean);
+  // Literal contents are blanked (offsets preserved) so that delimiters or
+  // call text inside strings, e.g. `let marker = "{";`, are not mistaken
+  // for structure or executed calls.
+  const defs = collectMacroDefs(blankStringContents(clean));
   return {
     authMacros: closeTransitively(defs, (e) => AUTH_CALL.test(e)),
     ttlMacros: closeTransitively(defs, (e) => TTL_CALL.test(e)),
