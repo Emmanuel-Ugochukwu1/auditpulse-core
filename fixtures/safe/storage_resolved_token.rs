@@ -20,13 +20,14 @@ impl AdminTokenVault {
     /// kept alive with extend_ttl.
     pub fn configure_token(env: Env, admin: Address, to: Address, amount: i128) {
         admin.require_auth();
+        let key = Symbol::new(&env, "token");
         let token_id: Address = env
             .storage()
             .persistent()
-            .get(&Symbol::new(&env, "token"))
+            .get(&key)
             .unwrap_or_default();
         let client = token::Client::new(&env, &token_id);
         client.transfer(&env.current_contract_address(), &to, &amount);
-        env.storage().persistent().extend_ttl(&token_id, 100, 200);
+        env.storage().persistent().extend_ttl(&key, 100, 200);
     }
 }

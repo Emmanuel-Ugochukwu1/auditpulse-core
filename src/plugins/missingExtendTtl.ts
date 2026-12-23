@@ -20,8 +20,6 @@ export class MissingExtendTtlPlugin implements Rule, AstAwareRule {
    */
   scanCode(code: string, functions: ScannedFunction[] | null): Vulnerability[] {
     const clean = sanitizeKeepLines(code);
-    const storage = /storage\s*\(\s*\)\s*\.\s*(persistent|temporary|instance)\s*\(/g;
-    const extended = /\.extend_ttl\s*\(|extend_ttl_to_threshold\s*\(|get_extended\s*\(/;
     const candidates: { tier: string; line: number }[] = [];
     const lines = clean.split("\n");
     const regions = functions && functions.length > 0
@@ -32,13 +30,17 @@ export class MissingExtendTtlPlugin implements Rule, AstAwareRule {
       : [{ body: clean, start: 1 }];
 
     for (const region of regions) {
-      if (extended.test(region.body)) continue;
-      for (const match of region.body.matchAll(storage)) {
-        // Instance entries are often extended through a shared helper.
-        // Keep the existing contract-level check for that tier.
-        if (match[1] === "instance" && extended.test(clean)) continue;
-        const line = region.start + region.body.slice(0, match.index).split("\n").length - 1;
-        candidates.push({ tier: match[1]!, line });
+      const calls = storageCalls(region.body, region.start);
+      for (const call of calls) {
+        if (isExtension(call.method)) continue;
+        // Instance entries can be extended through a shared helper.
+        if (call.tier === "instance" && /\.extend_ttl\s*\(|extend_ttl_to_threshold\s*\(|get_extended\s*\(/.test(clean)) continue;
+        const protectedEntry = calls.some((other) =>
+          other.tier === call.tier &&
+          other.key === call.key &&
+          isExtension(other.method)
+        );
+        if (!protectedEntry) candidates.push({ tier: call.tier, line: call.line });
       }
     }
 
@@ -57,6 +59,52 @@ export class MissingExtendTtlPlugin implements Rule, AstAwareRule {
         "After reading or writing persistent/temporary storage, call env.storage().persistent().extend_ttl(&key, threshold, extend_to) or extend_ttl_to_threshold to keep entries alive.",
     }));
   }
+}
+
+type StorageCall = { tier: string; method: string; key: string; line: number };
+
+function isExtension(method: string): boolean {
+  return method === "extend_ttl" || method === "extend_ttl_to_threshold" || method === "get_extended";
+}
+
+function storageCalls(body: string, startLine: number): StorageCall[] {
+  const aliases = new Map<string, string>();
+  for (const match of body.matchAll(/\blet\s+(\w+)\s*=\s*\w+\s*\.\s*storage\s*\(\s*\)\s*\.\s*(persistent|temporary|instance)\s*\(\s*\)/g)) {
+    aliases.set(match[1]!, match[2]!);
+  }
+
+  const calls: StorageCall[] = [];
+  const methods = "get|set|remove|has|contains|extend_ttl|extend_ttl_to_threshold|get_extended";
+  const direct = new RegExp(`storage\\s*\\(\\s*\\)\\s*\\.\\s*(persistent|temporary|instance)\\s*\\(\\s*\\)\\s*\\.\\s*(${methods})\\s*\\(`, "g");
+  const aliased = new RegExp(`\\b([A-Za-z_]\\w*)\\s*\\.\\s*(${methods})\\s*\\(`, "g");
+
+  const add = (tier: string, method: string, index: number, argsStart: number) => {
+    const key = firstArgument(body, argsStart).replace(/\s+/g, "");
+    if (!key) return;
+    calls.push({ tier, method, key, line: startLine + body.slice(0, index).split("\n").length - 1 });
+  };
+  for (const match of body.matchAll(direct)) {
+    add(match[1]!, match[2]!, match.index, match.index + match[0].length);
+  }
+  for (const match of body.matchAll(aliased)) {
+    const tier = aliases.get(match[1]!);
+    if (tier) add(tier, match[2]!, match.index, match.index + match[0].length);
+  }
+  return calls.sort((a, b) => a.line - b.line);
+}
+
+function firstArgument(body: string, start: number): string {
+  let depth = 0;
+  for (let i = start; i < body.length; i++) {
+    const char = body[i];
+    if (char === "(" || char === "[" || char === "{") depth++;
+    if (char === ")" || char === "]" || char === "}") {
+      if (depth === 0) return body.slice(start, i).trim();
+      depth--;
+    }
+    if (char === "," && depth === 0) return body.slice(start, i).trim();
+  }
+  return "";
 }
 
 export default new MissingExtendTtlPlugin();

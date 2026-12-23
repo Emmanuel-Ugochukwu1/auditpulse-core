@@ -54,4 +54,26 @@ describe("temporary and persistent storage TTL edges", () => {
       "read_unextended_balance",
     ]);
   });
+
+  it("does not let a bump for another key hide an unextended entry", () => {
+    const code = `fn save(env: Env) {
+      env.storage().persistent().set(&A, &1);
+      env.storage().persistent().extend_ttl(&A, 100, 200);
+      env.storage().persistent().set(&B, &1);
+    }`;
+    const findings = MissingExtendTtlPlugin.scan(code);
+    expect(findings).toHaveLength(1);
+    expect(findings[0]?.location.line).toBe(4);
+  });
+
+  it("does not let a persistent bump hide temporary storage", () => {
+    const code = `fn save(env: Env) {
+      env.storage().persistent().set(&KEY, &1);
+      env.storage().persistent().extend_ttl(&KEY, 100, 200);
+      env.storage().temporary().set(&KEY, &1);
+    }`;
+    const findings = MissingExtendTtlPlugin.scan(code);
+    expect(findings).toHaveLength(1);
+    expect(findings[0]?.location.line).toBe(4);
+  });
 });
