@@ -1,6 +1,7 @@
 import type { Rule, RuleId, ScannedFunction, Vulnerability } from "./types";
 import type { RuleRegistry } from "./registry";
 import { extractRustFunctionsAst } from "./parser/rust.js";
+import { annotateMacroBoundaries } from "./utils/macroBoundaries.js";
 
 /**
  * Optional capability for rules that analyze functions: scanning one parsed
@@ -65,7 +66,9 @@ export class AuditEngine {
     options: { disabledRules?: readonly string[] } = {},
   ): Vulnerability[] {
     const disabled = new Set(options.disabledRules ?? []);
-    const astFunctions = extractRustFunctionsAst(code);
+    const extracted = extractRustFunctionsAst(code);
+    const astFunctions =
+      extracted === null ? null : annotateMacroBoundaries(code, extracted);
     const findings: Vulnerability[] = [];
     for (const rule of this.rules()) {
       if (disabled.has(rule.id)) continue;
