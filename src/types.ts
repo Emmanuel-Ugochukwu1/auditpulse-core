@@ -40,6 +40,16 @@ export interface ScannedFunction {
   bodyLine: number;
   /** 1-based column of the body's opening brace; omitted in text-fallback extraction. */
   bodyColumn?: number;
+  /**
+   * True when an outer authorization attribute (e.g. `#[only_owner]`) is
+   * attached to this function. Set by macro-boundary annotation (issue #2).
+   */
+  authAttribute?: boolean;
+  /**
+   * Names of local `macro_rules!` macros in the same file whose expansion
+   * performs `require_auth`. Set by macro-boundary annotation (issue #2).
+   */
+  authMacros?: string[];
 }
 
 /** Stable, machine-readable rule identifier, e.g. "AP-AUTH-001". */

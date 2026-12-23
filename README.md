@@ -78,6 +78,15 @@ never any cross-file dataflow. Known consequences:
   interprocedural data flow.
 * `AP-UPG-001` recognizes admin/upgrade functions by name, so unusual naming
   can evade it.
+* `AP-STORAGE-001` checks TTL extension per storage kind (issue #3):
+  persistent, temporary and instance storage are tracked separately, so
+  extending one kind does not hide a missing extension on another. An
+  `extend_ttl` inside a `macro_rules!` definition only counts when that
+  macro (or a local macro reaching it) is invoked. Accesses or extensions
+  whose storage kind cannot be determined fall back to the earlier
+  file-level check. Edge-case fixtures live in
+  `contracts/TtlStorageEdgeCases.rs`, `contracts/TtlMacroDefinitionOnly.rs`
+  and `contracts/TtlMacroInvoked.rs`.
 * Directory scans evaluate each Rust file independently; there is no
   cross-file dataflow analysis.
 
