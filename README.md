@@ -78,6 +78,15 @@ never any cross-file dataflow. Known consequences:
   interprocedural data flow.
 * `AP-UPG-001` recognizes admin/upgrade functions by name, so unusual naming
   can evade it.
+* `AP-STORAGE-001` tracks storage access and TTL extension per storage kind
+  (`persistent`, `temporary`, `instance`), so extending one kind never silences
+  a missing extension on another. Multi-line chains, aliased handles, and
+  `extend_ttl_to_threshold`/`get_extended` are recognized only when attributable
+  to a specific kind in-file; comments and string literals never count as
+  extension evidence. Extension signals that cannot be attributed to a kind
+  (unresolved helpers, unattributed calls, or `storage()` without a known kind)
+  fall back to the previous whole-file heuristic. No cross-file dataflow is
+  performed.
 * Directory scans evaluate each Rust file independently; there is no
   cross-file dataflow analysis.
 
