@@ -108,6 +108,22 @@ describe("fixtures/edge-cases", () => {
     expect(idsOf(scanFixture("edge-cases/comments_and_strings.rs"))).toEqual([]);
   });
 
+  it("ttl_storage_expirations.rs flags AP-STORAGE-001 exactly once", () => {
+    expect(idsOf(scanFixture("edge-cases/ttl_storage_expirations.rs"))).toEqual([
+      "AP-STORAGE-001",
+    ]);
+  });
+
+  it("ttl_comment_only.rs still flags when extend_ttl is only mentioned", () => {
+    expect(idsOf(scanFixture("edge-cases/ttl_comment_only.rs"))).toEqual([
+      "AP-STORAGE-001",
+    ]);
+  });
+
+  it("ttl_extended.rs produces no findings", () => {
+    expect(idsOf(scanFixture("safe/ttl_extended.rs"))).toEqual([]);
+  });
+
   it("call_validation_tiers.rs fires the storage tier exactly once", () => {
     const findings = scanFixture("edge-cases/call_validation_tiers.rs");
 
@@ -247,6 +263,9 @@ describe("finding quality across all fixtures", () => {
     "safe/auth_gated.rs",
     "edge-cases/comments_and_strings.rs",
     "edge-cases/auth_ordering.rs",
+    "edge-cases/ttl_storage_expirations.rs",
+    "edge-cases/ttl_comment_only.rs",
+    "safe/ttl_extended.rs",
     "edge-cases/mixed_findings.rs",
     "edge-cases/formatting_variants.rs",
     "edge-cases/nested_blocks.rs",
