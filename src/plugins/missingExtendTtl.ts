@@ -1,6 +1,6 @@
 import type { Rule, ScannedFunction, Vulnerability } from "../types";
 import type { AstAwareRule } from "../engine.js";
-import { locateLine, removeComments } from "../utils/rust.js";
+import { locateLine, sanitizeKeepLines } from "../utils/rust.js";
 
 export class MissingExtendTtlPlugin implements Rule, AstAwareRule {
   id = "AP-STORAGE-001";
@@ -19,7 +19,10 @@ export class MissingExtendTtlPlugin implements Rule, AstAwareRule {
    * function and its fn-keyword column are attached.
    */
   scanCode(code: string, functions: ScannedFunction[] | null): Vulnerability[] {
-    const clean = removeComments(code);
+    // Comments and string contents are blanked (line numbers kept):
+    // an extend_ttl mentioned in a comment or a string literal is not
+    // a TTL bump and must not suppress the finding.
+    const clean = sanitizeKeepLines(code);
     const storage = /storage\s*\(\s*\)\s*\./;
 
     if (!storage.test(clean)) {
