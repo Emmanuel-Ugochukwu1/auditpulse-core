@@ -185,9 +185,11 @@ node dist/index.js sarif contracts/SampleVault.rs > auditpulse.sarif
 ```
 
 Emits SARIF 2.1.0 with the tool driver, rule metadata (ids, descriptions,
-levels) and one result per finding with file URI and start line (plus start
-column when the rule verified it), ready for
-upload to GitHub Code Scanning.
+levels, `helpUri` anchors, `properties.tags`, and `properties.precision`),
+`automationDetails.id`, and one result per finding with file URI, start line
+(plus start column when verified), `properties.precision`, and deterministic
+`partialFingerprints.primaryLocationLineHash`, ready for upload to GitHub Code
+Scanning.
 
 ## Configuration
 
