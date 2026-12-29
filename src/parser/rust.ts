@@ -1,5 +1,6 @@
 import { createRequire } from "module";
 import type { ScannedFunction } from "../types";
+import { extractMacroGeneratedFunctions } from "../utils/rust.js";
 
 /**
  * Isolated Tree-sitter Rust parser (AP-005).
@@ -91,6 +92,19 @@ function collectFunctions(
       const fn = toAstFunction(child);
       if (fn) out.push(fn);
       continue; // declarations cannot nest inside declared bodies
+    }
+    if (child.type === "macro_definition" || child.type === "macro_invocation") {
+      const macroFns = extractMacroGeneratedFunctions(
+        child.text,
+        child.startPosition.row + 1,
+      );
+      if (macroFns.length > 0) {
+        out.push(...macroFns);
+        continue;
+      }
+      if (child.type === "macro_definition") {
+        continue;
+      }
     }
     collectFunctions(child, out);
   }
