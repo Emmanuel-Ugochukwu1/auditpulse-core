@@ -1,6 +1,7 @@
 import type { Rule, ScannedFunction, Vulnerability } from "../types";
 import type { FunctionRule } from "../engine.js";
-import { extractRustFunctions, functionLocation, removeComments } from "../utils/rust.js";
+import { extractRustFunctions, functionLocation, removeComments, sanitizeKeepLines } from "../utils/rust.js";
+import { collectLocalMacros, expandLocalMacros } from "../utils/macros.js";
 
 /**
  * Recognizable administrative/upgrade entrypoints. Only function names in
@@ -29,7 +30,14 @@ export class UnprotectedUpgradePlugin implements Rule, FunctionRule {
   description =
     "Detects upgrade, migration, and admin-configuration functions that perform privileged changes without an obvious require_auth or admin check";
 
+  private macros = new Map<string, string>();
+
+  prepare(code: string): void {
+    this.macros = collectLocalMacros(sanitizeKeepLines(code)).definitions;
+  }
+
   scan(code: string): Vulnerability[] {
+    this.prepare(code);
     return extractRustFunctions(removeComments(code)).flatMap((fn) =>
       this.scanFunction(fn),
     );
@@ -40,7 +48,7 @@ export class UnprotectedUpgradePlugin implements Rule, FunctionRule {
     if (!ADMIN_FUNCTION_NAME.test(fn.name)) {
       return [];
     }
-    if (AUTHORIZATION_CHECK.test(removeComments(fn.bodyInner))) {
+    if (AUTHORIZATION_CHECK.test(expandLocalMacros(sanitizeKeepLines(fn.bodyInner), this.macros))) {
       return [];
     }
 

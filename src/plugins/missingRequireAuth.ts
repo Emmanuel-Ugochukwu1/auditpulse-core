@@ -1,6 +1,7 @@
 import type { Rule, ScannedFunction, Vulnerability } from "../types";
 import type { FunctionRule } from "../engine.js";
 import { extractRustFunctions, functionLocation, sanitizeKeepLines } from "../utils/rust.js";
+import { collectLocalMacros, expandLocalMacros } from "../utils/macros.js";
 
 /**
  * Authorization-sensitive operations (token transfers, balance updates,
@@ -18,7 +19,15 @@ export class MissingRequireAuthPlugin implements Rule, FunctionRule {
   description =
     "Detects authorization-sensitive operations (token transfers, balance updates, ledger entry writes) in functions that never call env.require_auth()";
 
+  private macros = new Map<string, string>();
+
+  /** Local macro_rules! definitions, so invocations can be expanded. */
+  prepare(code: string): void {
+    this.macros = collectLocalMacros(sanitizeKeepLines(code)).definitions;
+  }
+
   scan(code: string): Vulnerability[] {
+    this.prepare(code);
     return extractRustFunctions(sanitizeKeepLines(code)).flatMap((fn) =>
       this.scanFunction(fn),
     );
@@ -41,7 +50,12 @@ export class MissingRequireAuthPlugin implements Rule, FunctionRule {
   scanFunction(fn: ScannedFunction): Vulnerability[] {
     const clean = sanitizeKeepLines(fn.body);
     const brace = clean.indexOf("{");
-    const body = brace >= 0 ? clean.slice(brace) : clean;
+    const rawBody = brace >= 0 ? clean.slice(brace) : clean;
+    // Expand local macros: require_admin!() may hide the require_auth
+    // that gates the operation, and pay!() may hide the operation
+    // itself. Ordering is judged on the expanded text, so a macro
+    // invoked after the operation still does not gate it.
+    const body = expandLocalMacros(rawBody, this.macros);
 
     const sensitive = SENSITIVE_OP.exec(body);
     if (!sensitive) {
