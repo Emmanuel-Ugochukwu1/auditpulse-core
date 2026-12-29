@@ -96,9 +96,90 @@ export function locateLine(
 }
 
 /**
+ * Extracts function declarations embedded inside Rust macro definitions or
+ * macro invocation token trees (e.g. `macro_rules! { ... => { pub fn x() {} } }`
+ * or attribute-wrapped Soroban macro blocks). Comments and string contents are
+ * blanked while preserving line numbers.
+ *
+ * Supports both concrete names (`pub fn emergency_withdraw(...)`) and
+ * parameterized macro templates (`pub fn $name(...)`).
+ */
+export function extractMacroGeneratedFunctions(
+  macroText: string,
+  baseLine = 1,
+): ScannedFunction[] {
+  const clean = sanitizeKeepLines(macroText);
+  if (!/\bfn\s+/.test(clean)) {
+    return [];
+  }
+
+  const lines = clean.split("\n");
+  const rawLines = macroText.split("\n");
+  const fns: ScannedFunction[] = [];
+  const fnDecl = /\bfn\s+(\$?[A-Za-z_]\w*)\s*[(<]/;
+
+  const count = (line: string, ch: "{" | "}"): number =>
+    line.split(ch).length - 1;
+
+  for (let i = 0; i < lines.length; i++) {
+    const line = lines[i] ?? "";
+    const match = fnDecl.exec(line);
+    if (!match) {
+      continue;
+    }
+
+    // Collect through the signature until an opening brace starts the body.
+    // Ignore bodyless declarations ending in `;` before `{`.
+    let sigText = line.slice(match.index);
+    let endIdx = i;
+    while (!sigText.includes("{") && !sigText.includes(";") && endIdx + 1 < lines.length) {
+      endIdx++;
+      sigText += `\n${lines[endIdx] ?? ""}`;
+    }
+    const openOffset = sigText.indexOf("{");
+    const semiOffset = sigText.indexOf(";");
+    if (openOffset === -1 || (semiOffset !== -1 && semiOffset < openOffset)) {
+      continue;
+    }
+
+    // Count braces from the opening brace line forward to find the matching `}`.
+    let depth = count(sigText, "{") - count(sigText, "}");
+    let bodyEndIdx = endIdx;
+    while (depth > 0 && bodyEndIdx + 1 < lines.length) {
+      bodyEndIdx++;
+      depth += count(lines[bodyEndIdx] ?? "", "{") - count(lines[bodyEndIdx] ?? "", "}");
+    }
+    if (depth > 0) {
+      continue;
+    }
+
+    const bodyLines = rawLines.slice(i, bodyEndIdx + 1);
+    const body = bodyLines.join("\n");
+    const cleanBody = lines.slice(i, bodyEndIdx + 1).join("\n");
+    const openInClean = cleanBody.indexOf("{");
+    const rawName = match[1] ?? "<anonymous>";
+    const bodyLineOffset =
+      openInClean >= 0 ? cleanBody.slice(0, openInClean).split("\n").length - 1 : 0;
+
+    fns.push({
+      name: rawName,
+      line: baseLine + i,
+      endLine: baseLine + bodyEndIdx,
+      body,
+      bodyInner: openInClean >= 0 ? body.slice(openInClean + 1) : "",
+      bodyLine: baseLine + i + bodyLineOffset,
+    });
+
+    i = bodyEndIdx;
+  }
+
+  return fns;
+}
+
+/**
  * Extracts top-level functions by brace counting, one nesting level per
- * function. `macro_rules!` blocks are skipped as a unit (brace-based, no
- * macro internals are parsed).
+ * function. `macro_rules!` blocks are scanned for macro-generated function
+ * declarations rather than blindly skipped.
  */
 export function extractRustFunctions(code: string): ScannedFunction[] {
   const lines = code.split("\n");
@@ -113,13 +194,20 @@ export function extractRustFunctions(code: string): ScannedFunction[] {
     const line = lines[i] ?? "";
 
     if (current === null) {
-      // Skip macro_rules! bodies entirely.
+      // Collect macro_rules! blocks and extract any generated fn items inside.
       if (/macro_rules!/.test(line)) {
+        const startLine = i + 1;
+        const blockLines = [line];
         let depth = count(line, "{") - count(line, "}");
         while (depth > 0 && i + 1 < lines.length) {
           i++;
-          depth += count(lines[i] ?? "", "{") - count(lines[i] ?? "", "}");
+          const next = lines[i] ?? "";
+          blockLines.push(next);
+          depth += count(next, "{") - count(next, "}");
         }
+        fns.push(
+          ...extractMacroGeneratedFunctions(blockLines.join("\n"), startLine),
+        );
         continue;
       }
 
