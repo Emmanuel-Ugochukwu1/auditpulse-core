@@ -11,6 +11,12 @@ import { extractRustFunctionsAst } from "./parser/rust.js";
 export interface FunctionRule {
   /** Scans one function; receives the boundaries and body of its declaration. */
   scanFunction(fn: ScannedFunction): Vulnerability[];
+  /**
+   * Optional file-level context (e.g. local macro_rules! definitions)
+   * collected before per-function scanning, since a function body alone
+   * cannot see definitions elsewhere in the file.
+   */
+  prepare?(code: string): void;
 }
 
 export function isFunctionRule(rule: Rule): rule is Rule & FunctionRule {
@@ -92,6 +98,7 @@ function runFunctionRule(
   if (astFunctions === null) {
     return rule.scan(code).map((finding) => stampRuleId(rule, finding));
   }
+  rule.prepare?.(code);
   const findings: Vulnerability[] = [];
   for (const fn of astFunctions) {
     findings.push(...rule.scanFunction(fn).map((finding) => stampRuleId(rule, finding)));

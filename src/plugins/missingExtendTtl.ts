@@ -1,6 +1,7 @@
 import type { Rule, ScannedFunction, Vulnerability } from "../types";
 import type { AstAwareRule } from "../engine.js";
-import { locateLine, removeComments } from "../utils/rust.js";
+import { locateLine, sanitizeKeepLines } from "../utils/rust.js";
+import { expandCodeWithLocalMacros } from "../utils/macros.js";
 
 export class MissingExtendTtlPlugin implements Rule, AstAwareRule {
   id = "AP-STORAGE-001";
@@ -19,7 +20,10 @@ export class MissingExtendTtlPlugin implements Rule, AstAwareRule {
    * function and its fn-keyword column are attached.
    */
   scanCode(code: string, functions: ScannedFunction[] | null): Vulnerability[] {
-    const clean = removeComments(code);
+    // Strip macro definitions and expand invocations: a bump!() macro
+    // that calls extend_ttl counts, but a defined-yet-never-invoked
+    // macro must not suppress the finding.
+    const clean = expandCodeWithLocalMacros(sanitizeKeepLines(code));
     const storage = /storage\s*\(\s*\)\s*\./;
 
     if (!storage.test(clean)) {
