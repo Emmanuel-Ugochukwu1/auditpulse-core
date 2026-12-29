@@ -79,6 +79,15 @@ describe("fixtures/vulnerable", () => {
     ]);
     expect(idsOf(findings)).toContain("AP-CALL-001");
   });
+
+  it("ttl_unmanaged_storage.rs triggers one file-level AP-STORAGE-001", () => {
+    const findings = scanFixture("vulnerable/ttl_unmanaged_storage.rs");
+
+    // Persistent, temporary, and instance writes share one file-level
+    // finding; auth gating keeps every other rule silent.
+    expect(idsOf(findings)).toEqual(["AP-STORAGE-001"]);
+    expect(findings[0]?.location.function).toBe("save_profile");
+  });
 });
 
 describe("fixtures/safe", () => {
@@ -101,9 +110,20 @@ describe("fixtures/safe", () => {
   it("auth_gated.rs produces no findings", () => {
     expect(idsOf(scanFixture("safe/auth_gated.rs"))).toEqual([]);
   });
+
+  it("ttl_managed_storage.rs produces no findings", () => {
+    expect(idsOf(scanFixture("safe/ttl_managed_storage.rs"))).toEqual([]);
+  });
 });
 
 describe("fixtures/edge-cases", () => {
+  it("ttl_comment_only_extension.rs ignores commented-out extend_ttl", () => {
+    const findings = scanFixture("edge-cases/ttl_comment_only_extension.rs");
+
+    expect(idsOf(findings)).toEqual(["AP-STORAGE-001"]);
+    expect(findings[0]?.location.function).toBe("save_profile");
+  });
+
   it("comments_and_strings.rs produces no findings", () => {
     expect(idsOf(scanFixture("edge-cases/comments_and_strings.rs"))).toEqual([]);
   });
@@ -251,6 +271,9 @@ describe("finding quality across all fixtures", () => {
     "edge-cases/formatting_variants.rs",
     "edge-cases/nested_blocks.rs",
     "edge-cases/structural_ast.rs",
+    "vulnerable/ttl_unmanaged_storage.rs",
+    "safe/ttl_managed_storage.rs",
+    "edge-cases/ttl_comment_only_extension.rs",
     "workspaces/vault-set/vault-core.rs",
     "workspaces/vault-set/vault-host.rs",
   ];
