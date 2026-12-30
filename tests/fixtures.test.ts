@@ -62,6 +62,15 @@ describe("fixtures/vulnerable", () => {
     expect(idsOf(findings)).toContain("AP-STORAGE-001");
   });
 
+  it("ttl_missing_extend.rs triggers exactly one AP-STORAGE-001", () => {
+    // Persistent and temporary entries are both unmanaged, but the rule is
+    // file-level, so the whole file earns a single finding. Auth-gated
+    // writes and defaulted reads keep every other rule silent.
+    expect(idsOf(scanFixture("vulnerable/ttl_missing_extend.rs"))).toEqual([
+      "AP-STORAGE-001",
+    ]);
+  });
+
   it("debug_statements.rs triggers AP-DEBUG-001 three times", () => {
     const findings = scanFixture("vulnerable/debug_statements.rs");
 
@@ -100,6 +109,11 @@ describe("fixtures/safe", () => {
 
   it("auth_gated.rs produces no findings", () => {
     expect(idsOf(scanFixture("safe/auth_gated.rs"))).toEqual([]);
+  });
+
+  it("ttl_extended.rs produces no findings", () => {
+    // Persistent, temporary, and instance entries each get an extend_ttl.
+    expect(idsOf(scanFixture("safe/ttl_extended.rs"))).toEqual([]);
   });
 });
 
@@ -162,6 +176,23 @@ describe("fixtures/edge-cases", () => {
     ]);
     // AP-UPG-001 must stay silent: no admin-shaped function names.
     expect(idsOf(findings)).not.toContain("AP-UPG-001");
+  });
+
+  it("ttl_boundaries.rs pins the value-blind, file-level TTL behavior", () => {
+    // Zero and equal threshold/extension values are not validated, and one
+    // extend_ttl anywhere masks the unmanaged temporary entry beside the
+    // managed persistent one. Silence here documents the current limits
+    // of AP-STORAGE-001; a per-entry or value-aware rule should flip this.
+    expect(idsOf(scanFixture("edge-cases/ttl_boundaries.rs"))).toEqual([]);
+  });
+
+  it("ttl_cleanup.rs still triggers exactly one AP-STORAGE-001", () => {
+    // Reading an expired entry with a default and removing stale entries
+    // is tidy cleanup, but it never extends TTL, so the finding stands.
+    // The defaulted read and auth-gated removal keep other rules silent.
+    expect(idsOf(scanFixture("edge-cases/ttl_cleanup.rs"))).toEqual([
+      "AP-STORAGE-001",
+    ]);
   });
 
   it("formatting_variants.rs still detects compressed code", () => {
@@ -240,12 +271,16 @@ describe("finding quality across all fixtures", () => {
     "vulnerable/unprotected_upgrade.rs",
     "vulnerable/debug_statements.rs",
     "vulnerable/auth_after_operation.rs",
+    "vulnerable/ttl_missing_extend.rs",
     "safe/checked_arithmetic.rs",
     "safe/validated_external_call.rs",
     "safe/protected_upgrade.rs",
     "safe/no_debug_statements.rs",
     "safe/auth_gated.rs",
+    "safe/ttl_extended.rs",
     "edge-cases/comments_and_strings.rs",
+    "edge-cases/ttl_boundaries.rs",
+    "edge-cases/ttl_cleanup.rs",
     "edge-cases/auth_ordering.rs",
     "edge-cases/mixed_findings.rs",
     "edge-cases/formatting_variants.rs",
