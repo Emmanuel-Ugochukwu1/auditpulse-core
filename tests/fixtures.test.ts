@@ -79,6 +79,17 @@ describe("fixtures/vulnerable", () => {
     ]);
     expect(idsOf(findings)).toContain("AP-CALL-001");
   });
+
+  it("ttl_missing_extend.rs triggers AP-STORAGE-001 exactly once (issue #3)", () => {
+    const findings = scanFixture("vulnerable/ttl_missing_extend.rs");
+    const ttl = findings.filter((f) => f.id === "AP-STORAGE-001");
+    // Temporary + persistent access with no extend_ttl anywhere: the
+    // file-level rule reports a single finding at the first access.
+    expect(ttl).toHaveLength(1);
+    expect(ttl[0]?.location.function).toBe("save_profile");
+    // Writers are owner-gated and reads use Option, so nothing else fires.
+    expect(idsOf(findings)).toEqual(["AP-STORAGE-001"]);
+  });
 });
 
 describe("fixtures/safe", () => {
@@ -100,6 +111,11 @@ describe("fixtures/safe", () => {
 
   it("auth_gated.rs produces no findings", () => {
     expect(idsOf(scanFixture("safe/auth_gated.rs"))).toEqual([]);
+  });
+
+  it("ttl_managed_storage.rs produces no findings (issue #3)", () => {
+    // Both tiers extend TTL on write (and persistent on read).
+    expect(idsOf(scanFixture("safe/ttl_managed_storage.rs"))).toEqual([]);
   });
 });
 
@@ -141,6 +157,13 @@ describe("fixtures/edge-cases", () => {
     // GitHub issue #13's motivating pattern: storage-resolved target in a
     // well-written (admin-gated) contract must not be flagged.
     expect(idsOf(scanFixture("safe/storage_resolved_token.rs"))).toEqual([]);
+  });
+
+  it("ttl_partial_extension.rs pins the file-level TTL limitation (issue #3)", () => {
+    // Persistent TTL is extended, temporary is not. AP-STORAGE-001 is
+    // file-level today, so the unmanaged temporary entry is a documented
+    // false negative; this expectation should tighten with a per-entry rule.
+    expect(idsOf(scanFixture("edge-cases/ttl_partial_extension.rs"))).toEqual([]);
   });
 
   it("auth_ordering.rs reports only the late-gated function", () => {
@@ -251,6 +274,9 @@ describe("finding quality across all fixtures", () => {
     "edge-cases/formatting_variants.rs",
     "edge-cases/nested_blocks.rs",
     "edge-cases/structural_ast.rs",
+    "vulnerable/ttl_missing_extend.rs",
+    "safe/ttl_managed_storage.rs",
+    "edge-cases/ttl_partial_extension.rs",
     "workspaces/vault-set/vault-core.rs",
     "workspaces/vault-set/vault-host.rs",
   ];
